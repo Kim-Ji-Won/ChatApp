@@ -16,6 +16,8 @@ public final class DemoTransport implements ChatTransport {
     private int nextId = 5;
     private boolean closed;
     private String peer1, peer2, gameId;
+    private ScheduledFuture<?> greeting;
+    private int roomVisit;
     private int round;
     private boolean submitted;
     private final Set<String> owned = new LinkedHashSet<>(List.of("E01", "E02"));
@@ -56,10 +58,11 @@ public final class DemoTransport implements ChatTransport {
             }
             case "ROOM_JOIN" -> { message.requireFields(1); join(message.field(0)); }
             case "ROOM_LEAVE" -> {
-                cancelGame(); currentRoom = null;
+                cancelGreeting(); cancelGame(); currentRoom = null;
                 emit(Message.of("ROOM_LEFT"));
                 roomList();
             }
+            case "TYPING_SET" -> message.requireFields(2);
             case "CHAT_SEND" -> {
                 message.requireFields(1);
                 if (currentRoom == null) { error("NOT_IN_ROOM", "먼저 방에 입장해 주세요."); break; }
@@ -123,12 +126,20 @@ public final class DemoTransport implements ChatTransport {
     }
     private void join(String id) {
         if (!rooms.containsKey(id)) { error("ROOM_NOT_FOUND", "방이 없습니다."); return; }
-        cancelGame(); currentRoom = id;
+        cancelGreeting(); cancelGame(); currentRoom = id;
         emit(Message.of("ROOM_JOINED", id, rooms.get(id)));
         emit("1".equals(id) ? Message.of("ROOM_USERS",id,nickname,peer1,peer2) : Message.of("ROOM_USERS", id, nickname));
         emit(Message.of("SYSTEM", id, "1".equals(id) ? "가상 친구와 게임·이모티콘·귓속말을 체험해 보세요. 게임 결과는 체험용 순서로 표시돼요." : "데모 방입니다. 메시지는 이 컴퓨터의 화면에만 표시됩니다."));
         if ("1".equals(id)) {
-            emit(replies.chat(id, peer1, "오늘 저녁에 몇 시쯤 만날까?"));
+            emit(Message.of("TYPING_CHANGED", id, peer1, "1"));
+            int visit = roomVisit;
+            greeting = animationPeer.schedule(() -> {
+                synchronized (DemoTransport.this) {
+                    if (closed || visit != roomVisit) return;
+                    emit(Message.of("TYPING_CHANGED", id, peer1, "0"));
+                    emit(replies.chat(id, peer1, "오늘 저녁에 몇 시쯤 만날까?"));
+                }
+            }, 1800, TimeUnit.MILLISECONDS);
         }
         roomList();
     }
@@ -147,9 +158,13 @@ public final class DemoTransport implements ChatTransport {
             }
         },millis,TimeUnit.MILLISECONDS));
     }
+    private void cancelGreeting() {
+        roomVisit++;
+        if (greeting != null) greeting.cancel(false);
+    }
     private void cancelGame() {
         gameId=null; submitted=false;
         delayed.forEach(job -> job.cancel(false)); delayed.clear();
     }
-    @Override public synchronized void close() { closed = true; cancelGame(); animationPeer.shutdownNow(); }
+    @Override public synchronized void close() { closed = true; cancelGreeting(); cancelGame(); animationPeer.shutdownNow(); }
 }

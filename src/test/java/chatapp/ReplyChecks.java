@@ -6,6 +6,7 @@ import chatapp.client.ui.ChatPanel;
 import chatapp.client.ui.ConversationView;
 import chatapp.common.Message;
 import java.awt.event.MouseEvent;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.ArrayList;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -27,13 +28,14 @@ public final class ReplyChecks {
     private static String id() { return UUID.randomUUID().toString(); }
 
     private static void demoHistory() throws Exception {
-        var events = new ArrayList<Message>();
+        var events = new CopyOnWriteArrayList<Message>();
         try (var demo = new DemoTransport()) {
             demo.connect("", 0, "지원", new ChatTransport.Listener() {
                 public void onMessage(Message message) { events.add(message); }
                 public void onDisconnected(String reason) {}
             });
             demo.send(Message.of("ROOM_JOIN", "1"));
+            waitFor(() -> events.stream().anyMatch(m -> m.type().equals("CHAT_MESSAGE")), "데모 친구 첫 메시지 도착");
             Message greeting = events.stream().filter(m -> m.type().equals("CHAT_MESSAGE")).findFirst().orElseThrow();
             check(greeting.field(0).equals("1") && greeting.field(1).equals("데모 친구"), "아지트에 입장하면 친구의 일반 말풍선 수신");
             demo.send(Message.of("CHAT_REPLY_SEND", id(), "1", greeting.field(3), "일곱 시 어때?"));
@@ -128,6 +130,8 @@ public final class ReplyChecks {
             selectFirstBubble(view);
             snapshot(panel, "week4-reply-compose", 960, 680);
             click(panel, "send");
+            check(peer.take().equals(Message.of("TYPING_SET", "r", "1"))
+                    && peer.take().equals(Message.of("TYPING_SET", "r", "0")), "답장 입력 시작과 전송 중지");
             Message first = peer.take();
             check(first.equals(Message.of("CHAT_REPLY_SEND", first.field(0), "r", sourceId, "좋아요")), "인용 원문 ID로 전송");
             peer.send(Message.of("ERROR", "INVALID_REPLY", "늦은 오류", id()),

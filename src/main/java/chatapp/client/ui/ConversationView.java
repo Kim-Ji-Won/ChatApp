@@ -38,6 +38,9 @@ public final class ConversationView extends JComponent implements Scrollable {
     private JScrollPane scrollPane;
     private Consumer<Boolean> unseenListener = value -> { };
     private boolean unseen;
+    private final TypingDots typingDots = new TypingDots();
+    private String typingSender;
+    private boolean pendingMessage;
     private boolean scrollPending;
     private boolean followLatest;
     private int anchorY;
@@ -217,7 +220,19 @@ public final class ConversationView extends JComponent implements Scrollable {
                 LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")), System.currentTimeMillis(), id, false, null, null));
     }
     public void addNotice(String text) { append(new Entry("", text, false, true, "", System.currentTimeMillis(), null, false, null, null)); }
+    void setTypingSender(String sender) {
+        if (java.util.Objects.equals(sender, typingSender)) return;
+        if (typingSender == null || sender == null) scheduleScroll();
+        typingSender = sender;
+        if (sender == null) remove(typingDots);
+        else if (typingDots.getParent() == null) add(typingDots);
+        revalidate();
+        repaint();
+    }
+
     public void clear() {
+        typingSender = null;
+        pendingMessage = false;
         hoverButton = null; removeAll(); replyButtons.clear();
         highlightTimer.stop(); highlightedId = null; revision++; scrollPending=false; entries.clear(); selectedMessage=null; messageBounds.clear(); setUnseen(false);
         if (scrollPane!=null) scrollPane.getViewport().setViewPosition(new Point());
@@ -255,6 +270,7 @@ public final class ConversationView extends JComponent implements Scrollable {
     }
     private void append(Entry entry) {
         // 변경 전 위치를 잡고 같은 EDT 배치의 메시지들은 한 번에 스크롤 처리한다.
+        pendingMessage = true;
         scheduleScroll();
         entries.add(entry);
         if (entries.size()>300) {
@@ -287,7 +303,8 @@ public final class ConversationView extends JComponent implements Scrollable {
                 viewport.setViewPosition(new Point(0,followLatest ? bottom : Math.min(anchorY,bottom)));
             }
             scrollPending=false;
-            setUnseen(!followLatest && !nearBottom());
+            if (pendingMessage || followLatest) setUnseen(!followLatest && !nearBottom());
+            pendingMessage = false;
         });
     }
     private int availableWidth() { return getParent() == null ? 720 : Math.max(260, getParent().getWidth()); }
@@ -368,19 +385,12 @@ public final class ConversationView extends JComponent implements Scrollable {
             }
             if (graphics != null) {
                 if (!entry.mine && !continued) {
-                    Theme.avatar(entry.sender,36).paintIcon(this,graphics,22,y);
-                    graphics.setFont(SMALL); graphics.setColor(new Color(0x60747A));
-                    graphics.drawString(entry.sender,72,y+11);
+                    drawSender(graphics, entry.sender, y);
                 }
                 if (sticker) {
                     new EmoticonIcon(entry.emoticonId,112).paintIcon(this,graphics,x,top);
                 } else {
-                graphics.setColor(entry.mine ? Theme.YELLOW : Color.WHITE);
-                graphics.fillRoundRect(x,top,bubbleWidth,bubbleHeight,20,20);
-                Path2D tail = new Path2D.Float();
-                if (entry.mine) { tail.moveTo(x+bubbleWidth-7,top+7); tail.lineTo(x+bubbleWidth+5,top+5); tail.lineTo(x+bubbleWidth-2,top+18); }
-                else { tail.moveTo(x+7,top+7); tail.lineTo(x-5,top+5); tail.lineTo(x+2,top+18); }
-                tail.closePath(); if (!continued) graphics.fill(tail);
+                paintBubble(graphics, x, top, bubbleWidth, bubbleHeight, entry.mine, !continued);
                 int bodyTop = top + 8;
                 if (entry.quote != null) {
                     graphics.setFont(SMALL);
@@ -403,8 +413,35 @@ public final class ConversationView extends JComponent implements Scrollable {
             }
             y = top + bubbleHeight + (continues ? 6 : 20);
         }
+        if (typingSender != null) {
+            if (graphics != null) drawSender(graphics, typingSender, y);
+            Dimension size = typingDots.getPreferredSize();
+            if (positionButtons) typingDots.setBounds(72 - TypingDots.TAIL, y + 21, size.width, size.height);
+            y += 21 + size.height + 20;
+        }
         return y+18;
     }
+    private void drawSender(Graphics2D graphics, String sender, int y) {
+        Theme.avatar(sender, 36).paintIcon(this, graphics, 22, y);
+        graphics.setFont(SMALL);
+        graphics.setColor(new Color(0x60747A));
+        graphics.drawString(sender, 72, y + 11);
+    }
+
+    static void paintBubble(Graphics2D g, int x, int y, int width, int height, boolean mine, boolean showTail) {
+        g.setColor(mine ? Theme.YELLOW : Color.WHITE);
+        g.fillRoundRect(x, y, width, height, 20, 20);
+        if (!showTail) return;
+        int edge = mine ? x + width : x;
+        int direction = mine ? -1 : 1;
+        Path2D tail = new Path2D.Float();
+        tail.moveTo(edge + direction * 7, y + 7);
+        tail.lineTo(edge - direction * 5, y + 5);
+        tail.lineTo(edge + direction * 2, y + 18);
+        tail.closePath();
+        g.fill(tail);
+    }
+
     private static boolean sameGroup(Entry left, Entry right) {
         return !left.notice && !right.notice && left.mine==right.mine &&
                 right.arrivedAt>=left.arrivedAt && right.arrivedAt-left.arrivedAt<60_000 &&
