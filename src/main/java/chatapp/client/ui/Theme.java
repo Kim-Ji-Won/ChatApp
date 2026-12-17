@@ -22,6 +22,19 @@ public final class Theme {
         UIManager.put("List.selectionBackground", new Color(0xFFF6CE));
         UIManager.put("List.selectionForeground", INK);
     }
+    private static final java.util.regex.Pattern GRAPHEME = java.util.regex.Pattern.compile("\\X");
+
+    static String ellipsize(String value, int width, FontMetrics metrics) {
+        if (metrics.stringWidth(value) <= width) return value;
+        int available = width - metrics.stringWidth("…");
+        if (available < 0) return "";
+        var clusters = GRAPHEME.matcher(value);
+        int end = 0;
+        while (clusters.find() && metrics.stringWidth(value.substring(0, clusters.end())) <= available)
+            end = clusters.end();
+        return value.substring(0, end) + "…";
+    }
+
     public static JLabel label(String text, int size, boolean bold) {
         JLabel label = new JLabel(text);
         label.putClientProperty("html.disable", true);

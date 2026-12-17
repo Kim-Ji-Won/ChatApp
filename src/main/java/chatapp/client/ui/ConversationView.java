@@ -324,18 +324,6 @@ public final class ConversationView extends JComponent implements Scrollable {
         return new Lines(layouts, width, Math.max(0, height-5));
     }
     private static final int QUOTE_HEIGHT = 44;
-    private static String fit(String value, int pixels, FontMetrics metrics) {
-        if (metrics.stringWidth(value) <= pixels) return value;
-        int width = metrics.stringWidth("…");
-        int end = 0;
-        while (end < value.length()) {
-            int cp = value.codePointAt(end);
-            width += metrics.charWidth(cp);
-            if (width > pixels) break;
-            end += Character.charCount(cp);
-        }
-        return value.substring(0, end) + "…";
-    }
     @Override public void doLayout() {
         render(null, getWidth(), true);
     }
@@ -397,8 +385,8 @@ public final class ConversationView extends JComponent implements Scrollable {
                     graphics.setColor(Theme.MUTED);
                     graphics.fillRoundRect(x+12, top+9, 3, 29, 3, 3);
                     FontMetrics metrics = graphics.getFontMetrics();
-                    graphics.drawString(fit(entry.quote.sender + "님에게 답장", bubbleWidth-32, metrics), x+20, top+19);
-                    graphics.drawString(fit(entry.quote.text, bubbleWidth-32, metrics), x+20, top+35);
+                    graphics.drawString(Theme.ellipsize(entry.quote.sender + "님에게 답장", bubbleWidth-32, metrics), x+20, top+19);
+                    graphics.drawString(Theme.ellipsize(entry.quote.text, bubbleWidth-32, metrics), x+20, top+35);
                     bodyTop += QUOTE_HEIGHT;
                 }
                 graphics.setColor(Theme.INK); drawLines(graphics,lines,x+14,bodyTop);

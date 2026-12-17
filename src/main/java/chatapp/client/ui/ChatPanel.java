@@ -1109,13 +1109,11 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
         for (JLabel profile : List.of(lobbyProfile, roomProfile)) {
             profile.setIcon(icon);
             profile.setIconTextGap(5);
-            profile.setText(name);
+            Insets insets = profile.getInsets();
+            int available = 148 - insets.left - insets.right - icon.getIconWidth() - profile.getIconTextGap();
+            profile.setText(Theme.ellipsize(name, available, profile.getFontMetrics(profile.getFont())));
             profile.setToolTipText("내 프로필 · " + name);
             profile.getAccessibleContext().setAccessibleName("내 프로필 · " + name);
-            // 긴 닉네임은 화면에서만 줄여 표시하고 툴팁에는 전체 이름을 제공한다.
-            profile.setPreferredSize(null);
-            Dimension size = profile.getPreferredSize();
-            profile.setPreferredSize(new Dimension(Math.min(148, size.width), size.height));
         }
     }
 
