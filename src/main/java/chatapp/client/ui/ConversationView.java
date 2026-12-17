@@ -35,6 +35,10 @@ public final class ConversationView extends JComponent implements Scrollable {
     private static final Font SMALL = new Font("SansSerif", Font.PLAIN, 11);
     private static final FontRenderContext METRICS = new FontRenderContext(null, true, true);
     private final List<Entry> entries = new ArrayList<>();
+    private final List<Entry> matches = new ArrayList<>();
+    private String query = "";
+    private int matchIndex = -1;
+    private java.util.function.BiConsumer<Integer, Integer> searchResults = (current, total) -> {};
     private JScrollPane scrollPane;
     private Consumer<Boolean> unseenListener = value -> { };
     private boolean unseen;
@@ -197,13 +201,73 @@ public final class ConversationView extends JComponent implements Scrollable {
         return button;
     }
 
+    void onSearchResults(java.util.function.BiConsumer<Integer, Integer> listener) {
+        searchResults = listener;
+        searchResults.accept(0, 0);
+    }
+
+    void search(String text) {
+        query = normalized(text.strip());
+        refreshMatches(null);
+        revealMatch();
+    }
+
+    private static String normalized(String text) {
+        return java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFC).toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private Entry currentMatch() {
+        return matchIndex < 0 ? null : matches.get(matchIndex);
+    }
+
+    private void refreshMatches(Entry keep) {
+        matches.clear();
+        matchIndex = -1;
+        if (!query.isEmpty()) {
+            for (Entry entry : entries) {
+                if ((entry.taskable || entry.quote != null) && normalized(entry.text).contains(query)) {
+                    if (entry == keep) matchIndex = matches.size();
+                    matches.add(entry);
+                }
+            }
+            if (matchIndex < 0) matchIndex = matches.size() - 1;
+        }
+        searchResults.accept(matchIndex + 1, matches.size());
+        repaint();
+    }
+
+    void stepMatch(int direction) {
+        if (matches.isEmpty()) return;
+        matchIndex = Math.floorMod(matchIndex + direction, matches.size());
+        searchResults.accept(matchIndex + 1, matches.size());
+        revealMatch();
+    }
+
+    private void revealMatch() {
+        Entry selected = currentMatch();
+        if (selected == null) return;
+        render(null, getWidth());
+        for (int i = 0; i < entries.size(); i++) {
+            if (entries.get(i) == selected) {
+                reveal(messageBounds.get(i));
+                break;
+            }
+        }
+        repaint();
+    }
+
+    private void reveal(Rectangle bounds) {
+        revision++;
+        scrollPending = false;
+        pendingMessage = false;
+        scrollRectToVisible(bounds);
+    }
+
     private void jumpToSource(String id) {
         render(null, getWidth());
         for (int i = 0; i < entries.size(); i++) {
             if (id.equals(entries.get(i).messageId)) {
-                revision++;
-                scrollPending = false;
-                scrollRectToVisible(messageBounds.get(i));
+                reveal(messageBounds.get(i));
                 highlightedId = id;
                 highlightTimer.restart();
                 repaint();
@@ -232,6 +296,7 @@ public final class ConversationView extends JComponent implements Scrollable {
 
     public void clear() {
         typingSender = null;
+        search("");
         pendingMessage = false;
         hoverButton = null; removeAll(); replyButtons.clear();
         highlightTimer.stop(); highlightedId = null; revision++; scrollPending=false; entries.clear(); selectedMessage=null; messageBounds.clear(); setUnseen(false);
@@ -272,6 +337,8 @@ public final class ConversationView extends JComponent implements Scrollable {
         // 변경 전 위치를 잡고 같은 EDT 배치의 메시지들은 한 번에 스크롤 처리한다.
         pendingMessage = true;
         scheduleScroll();
+        Entry keep = currentMatch();
+        if (keep != null) followLatest = false;
         entries.add(entry);
         if (entries.size()>300) {
             int before=getPreferredSize().height;
@@ -283,6 +350,7 @@ public final class ConversationView extends JComponent implements Scrollable {
             }
             anchorY=Math.max(0,anchorY-(before-getPreferredSize().height));
         }
+        if (!query.isEmpty()) refreshMatches(keep);
         revalidate(); repaint();
     }
     private void scheduleScroll() {
@@ -390,7 +458,7 @@ public final class ConversationView extends JComponent implements Scrollable {
                     bodyTop += QUOTE_HEIGHT;
                 }
                 graphics.setColor(Theme.INK); drawLines(graphics,lines,x+14,bodyTop);
-                if (entry.messageId != null && entry.messageId.equals(highlightedId)) {
+                if (entry == currentMatch() || (entry.messageId != null && entry.messageId.equals(highlightedId))) {
                     graphics.setColor(new Color(0xA56A0D));
                     graphics.drawRoundRect(x, top, bubbleWidth-1, bubbleHeight-1, 20, 20);
                 }

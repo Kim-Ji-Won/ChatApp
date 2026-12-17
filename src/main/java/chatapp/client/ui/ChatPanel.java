@@ -80,6 +80,8 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
     private final DefaultListModel<String> userModel = new DefaultListModel<>();
     private final JList<String> users = new JList<>(userModel);
     private final ConversationView transcript = new ConversationView();
+    private final ConversationSearch search = new ConversationSearch(transcript, messageInput);
+    private final JMenuItem findMessage = new JMenuItem("대화 검색");
     private final CardLayout roomContentCards = new CardLayout();
     private final JPanel roomContent = Theme.panel(roomContentCards);
     private final JButton plannerToggle = namedButton("plannerToggle", "우리의 계획", false);
@@ -226,6 +228,7 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
             if(currentRoom==null || pending!=null) return;
             stopTyping();
             membersPanel.setVisible(false); gameView.setVisible(false); hideComposerTools();
+            search.reset(); findMessage.setEnabled(false);
             roomContentCards.show(roomContent,"planner"); plannerToggle.setVisible(false); membersToggle.setVisible(false); planner.focusClose(); updateMembers();
             planner.fromMessage(from,body);
         });
@@ -239,9 +242,10 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
     private void showPlanner() {
         stopTyping();
         membersPanel.setVisible(false); gameView.setVisible(false); hideComposerTools();
+        search.reset(); findMessage.setEnabled(false);
         roomContentCards.show(roomContent,"planner"); plannerToggle.setVisible(false); membersToggle.setVisible(false); planner.focusClose(); updateMembers(); planner.open();
     }
-    private void showChat() { roomContentCards.show(roomContent,"chat"); plannerToggle.setVisible(true); membersToggle.setVisible(true); messageInput.requestFocusInWindow(); }
+    private void showChat() { findMessage.setEnabled(true); roomContentCards.show(roomContent,"chat"); plannerToggle.setVisible(true); membersToggle.setVisible(true); messageInput.requestFocusInWindow(); }
 
     private void gameResultRevealed(String summary) { transcript.addNotice(summary); }
 
@@ -249,7 +253,7 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
 
     private void showPage(String page) {
         roomPage = "room".equals(page);
-        if (!roomPage) stopTyping();
+        if (!roomPage) { stopTyping(); search.reset(); }
         boolean connectingPage = "connection".equals(page);
         accountHeader.setVisible(connectingPage);
         setBorder(connectingPage ? pageMargin : null);
@@ -312,7 +316,11 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
         accountLabel.setForeground(Theme.MUTED);
         popup.add(accountLabel);
         popup.addSeparator();
-        if (roomAction != null) popup.add(roomAction);
+        if (roomAction != null) {
+            findMessage.addActionListener(event -> search.open());
+            popup.add(findMessage);
+            popup.add(roomAction);
+        }
         JMenuItem endSession = new JMenuItem("연결 종료");
         endSession.addActionListener(event -> disconnectSession());
         popup.add(endSession);
@@ -542,7 +550,16 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
         messages.setName("messageScroll");
         messages.getViewport().setBackground(Theme.CHAT); messages.getVerticalScrollBar().setUnitIncrement(24);
         JPanel chatContent=Theme.panel(new BorderLayout());
+        chatContent.registerKeyboardAction(event -> {
+            if (search.isVisible()) { search.reset(); messageInput.requestFocusInWindow(); }
+        }, KeyStroke.getKeyStroke("ESCAPE"), WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+        chatContent.add(search, BorderLayout.NORTH);
         chatContent.add(messages, BorderLayout.CENTER);
+        for (String shortcut : List.of("meta F", "ctrl F")) {
+            panel.registerKeyboardAction(event -> {
+                if (roomPage && plannerToggle.isVisible()) search.open();
+            }, KeyStroke.getKeyStroke(shortcut), WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+        }
         JPanel composerWrap = Theme.panel(new BorderLayout()); composerWrap.setBorder(new EmptyBorder(10, 18, 18, 18));
         JPanel composer = Theme.rounded(new BorderLayout(10, 0), Color.WHITE, 24);
         composer.setBorder(new EmptyBorder(10, 10, 10, 10));
