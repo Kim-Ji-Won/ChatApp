@@ -298,7 +298,7 @@ public final class Week3Checks {
             check(peer.take().type().equals("SCHEDULE_LIST"),"첫 목록 성공 뒤 두 번째 목록 조회");
             peer.send(Message.of("ERROR","NOT_IN_ROOM","약속 조회 실패"));
             await(()->enabled(p,"plannerRefresh") && text(p,"plannerFeedback").contains("모두 불러오지 못했어요"),"두 번째 목록 실패도 대기 해제와 부분 조회 오류 안내");
-            click(p,"plannerClose"); set(p,"messageInput","계속 채팅"); click(p,"send"); check(peer.take().type().equals("CHAT_SEND"),"신규 오류 후 기존 채팅 사용 가능");
+            click(p,"plannerClose"); set(p,"messageInput","계속 채팅"); click(p,"send"); check(peer.take().equals(Message.of("TYPING_SET","r1","1")) && peer.take().equals(Message.of("TYPING_SET","r1","0")) && peer.take().type().equals("CHAT_SEND"),"신규 오류 후 기존 채팅 사용 가능");
             peer.send(Message.of("ERROR","INVALID_TODO","늦은 오류",invalid.field(0))); edt(()->null); check(!enabled(p,"send"),"늦은 3필드 오류가 채팅 대기를 지우지 않음");
             peer.send(Message.of("CHAT_MESSAGE","r1","지원","계속 채팅")); await(()->text(p,"messageInput").isEmpty() && enabled(p,"backToRooms"),"기존 채팅 성공 처리 유지");
             click(p,"plannerToggle"); peer.take();

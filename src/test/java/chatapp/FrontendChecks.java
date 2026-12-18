@@ -152,6 +152,12 @@ public final class FrontendChecks {
             click(panel, "demo"); await(() -> listSize(panel, "roomList") == 4, "재접속 시 데모 초기화");
         } finally { edt(() -> { panel.close(); return null; }); }
     }
+    private static void expectTypingCycle(DataInputStream input) throws IOException {
+        if (!Message.read(input).equals(Message.of("TYPING_SET", "r1", "1"))
+                || !Message.read(input).equals(Message.of("TYPING_SET", "r1", "0")))
+            throw new AssertionError("일반 메시지 입력 시작·중지 순서");
+    }
+
     private static void socketUiChecks() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 10, InetAddress.getLoopbackAddress())) {
             CountDownLatch finish = new CountDownLatch(1);
@@ -169,6 +175,7 @@ public final class FrontendChecks {
                     if (!join.equals(Message.of("ROOM_JOIN", "r1"))) throw new AssertionError("ROOM_JOIN 요청 오류");
                     Message.of("ROOM_JOINED", "r1", "TCP 테스트방").write(output);
                     Message.of("ROOM_USERS", "r1", "김지원", "테스트상대").write(output);
+                    expectTypingCycle(input);
                     Message chat = Message.read(input);
                     if (!chat.equals(Message.of("CHAT_SEND", "실제 소켓 테스트"))) throw new AssertionError("CHAT_SEND 요청 오류");
                     sent.countDown();
@@ -176,6 +183,7 @@ public final class FrontendChecks {
                     Message.of("CHAT_MESSAGE", "other-room", "테스트상대", "다른 방 내용").write(output);
                     Message.of("CHAT_MESSAGE", "r1", "김지원", chat.field(0)).write(output);
                     Message.of("ERROR", "TEST_ERROR", "테스트 오류 안내").write(output);
+                    expectTypingCycle(input);
                     if (!Message.read(input).equals(Message.of("ROOM_LEAVE"))) throw new AssertionError("전환 시 퇴장 먼저 요청");
                     Message.of("ERROR", "LEAVE_FAILED", "테스트 퇴장 거부").write(output);
                     if (!Message.read(input).equals(Message.of("ROOM_LEAVE"))) throw new AssertionError("퇴장 실패 후 입장 요청 금지");
@@ -362,7 +370,13 @@ public final class FrontendChecks {
                     Message.of("ROOM_JOINED", "r1", "귓속말 테스트").write(out);
                     Message.of("ROOM_USERS", "r1", "김지원", "정윤", "민수").write(out);
                     response.complete(out);
-                    try { while (true) requests.add(Message.read(in)); } catch (EOFException expected) { }
+                    try {
+                        while (true) {
+                            Message event = Message.read(in);
+                            // 게임·귓속말 요청만 검사하는 큐. 입력 상태는 TypingChecks가 검증한다.
+                            if (!event.type().equals("TYPING_SET")) requests.add(event);
+                        }
+                    } catch (EOFException expected) { }
                 }
                 return null;
             });
@@ -428,7 +442,13 @@ public final class FrontendChecks {
                     Message.of("ROOMS","r1","함께 가위바위보","3").write(out);
                     Message.read(in); Message.of("ROOM_JOINED","r1","함께 가위바위보").write(out);
                     Message.of("ROOM_USERS","r1","김지원","정윤","민수").write(out); response.complete(out);
-                    try { while (true) requests.add(Message.read(in)); } catch (EOFException expected) { }
+                    try {
+                        while (true) {
+                            Message event = Message.read(in);
+                            // 게임·귓속말 요청만 검사하는 큐. 입력 상태는 TypingChecks가 검증한다.
+                            if (!event.type().equals("TYPING_SET")) requests.add(event);
+                        }
+                    } catch (EOFException expected) { }
                 }
                 return null;
             });

@@ -35,9 +35,16 @@ public final class ConversationView extends JComponent implements Scrollable {
     private static final Font SMALL = new Font("SansSerif", Font.PLAIN, 11);
     private static final FontRenderContext METRICS = new FontRenderContext(null, true, true);
     private final List<Entry> entries = new ArrayList<>();
+    private final List<Entry> matches = new ArrayList<>();
+    private String query = "";
+    private int matchIndex = -1;
+    private java.util.function.BiConsumer<Integer, Integer> searchResults = (current, total) -> {};
     private JScrollPane scrollPane;
     private Consumer<Boolean> unseenListener = value -> { };
     private boolean unseen;
+    private final TypingDots typingDots = new TypingDots();
+    private String typingSender;
+    private boolean pendingMessage;
     private boolean scrollPending;
     private boolean followLatest;
     private int anchorY;
@@ -194,13 +201,73 @@ public final class ConversationView extends JComponent implements Scrollable {
         return button;
     }
 
+    void onSearchResults(java.util.function.BiConsumer<Integer, Integer> listener) {
+        searchResults = listener;
+        searchResults.accept(0, 0);
+    }
+
+    void search(String text) {
+        query = normalized(text.strip());
+        refreshMatches(null);
+        revealMatch();
+    }
+
+    private static String normalized(String text) {
+        return java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFC).toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private Entry currentMatch() {
+        return matchIndex < 0 ? null : matches.get(matchIndex);
+    }
+
+    private void refreshMatches(Entry keep) {
+        matches.clear();
+        matchIndex = -1;
+        if (!query.isEmpty()) {
+            for (Entry entry : entries) {
+                if ((entry.taskable || entry.quote != null) && normalized(entry.text).contains(query)) {
+                    if (entry == keep) matchIndex = matches.size();
+                    matches.add(entry);
+                }
+            }
+            if (matchIndex < 0) matchIndex = matches.size() - 1;
+        }
+        searchResults.accept(matchIndex + 1, matches.size());
+        repaint();
+    }
+
+    void stepMatch(int direction) {
+        if (matches.isEmpty()) return;
+        matchIndex = Math.floorMod(matchIndex + direction, matches.size());
+        searchResults.accept(matchIndex + 1, matches.size());
+        revealMatch();
+    }
+
+    private void revealMatch() {
+        Entry selected = currentMatch();
+        if (selected == null) return;
+        render(null, getWidth());
+        for (int i = 0; i < entries.size(); i++) {
+            if (entries.get(i) == selected) {
+                reveal(messageBounds.get(i));
+                break;
+            }
+        }
+        repaint();
+    }
+
+    private void reveal(Rectangle bounds) {
+        revision++;
+        scrollPending = false;
+        pendingMessage = false;
+        scrollRectToVisible(bounds);
+    }
+
     private void jumpToSource(String id) {
         render(null, getWidth());
         for (int i = 0; i < entries.size(); i++) {
             if (id.equals(entries.get(i).messageId)) {
-                revision++;
-                scrollPending = false;
-                scrollRectToVisible(messageBounds.get(i));
+                reveal(messageBounds.get(i));
                 highlightedId = id;
                 highlightTimer.restart();
                 repaint();
@@ -217,7 +284,20 @@ public final class ConversationView extends JComponent implements Scrollable {
                 LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")), System.currentTimeMillis(), id, false, null, null));
     }
     public void addNotice(String text) { append(new Entry("", text, false, true, "", System.currentTimeMillis(), null, false, null, null)); }
+    void setTypingSender(String sender) {
+        if (java.util.Objects.equals(sender, typingSender)) return;
+        if (typingSender == null || sender == null) scheduleScroll();
+        typingSender = sender;
+        if (sender == null) remove(typingDots);
+        else if (typingDots.getParent() == null) add(typingDots);
+        revalidate();
+        repaint();
+    }
+
     public void clear() {
+        typingSender = null;
+        search("");
+        pendingMessage = false;
         hoverButton = null; removeAll(); replyButtons.clear();
         highlightTimer.stop(); highlightedId = null; revision++; scrollPending=false; entries.clear(); selectedMessage=null; messageBounds.clear(); setUnseen(false);
         if (scrollPane!=null) scrollPane.getViewport().setViewPosition(new Point());
@@ -255,7 +335,10 @@ public final class ConversationView extends JComponent implements Scrollable {
     }
     private void append(Entry entry) {
         // 변경 전 위치를 잡고 같은 EDT 배치의 메시지들은 한 번에 스크롤 처리한다.
+        pendingMessage = true;
         scheduleScroll();
+        Entry keep = currentMatch();
+        if (keep != null) followLatest = false;
         entries.add(entry);
         if (entries.size()>300) {
             int before=getPreferredSize().height;
@@ -267,6 +350,7 @@ public final class ConversationView extends JComponent implements Scrollable {
             }
             anchorY=Math.max(0,anchorY-(before-getPreferredSize().height));
         }
+        if (!query.isEmpty()) refreshMatches(keep);
         revalidate(); repaint();
     }
     private void scheduleScroll() {
@@ -287,7 +371,8 @@ public final class ConversationView extends JComponent implements Scrollable {
                 viewport.setViewPosition(new Point(0,followLatest ? bottom : Math.min(anchorY,bottom)));
             }
             scrollPending=false;
-            setUnseen(!followLatest && !nearBottom());
+            if (pendingMessage || followLatest) setUnseen(!followLatest && !nearBottom());
+            pendingMessage = false;
         });
     }
     private int availableWidth() { return getParent() == null ? 720 : Math.max(260, getParent().getWidth()); }
@@ -307,18 +392,6 @@ public final class ConversationView extends JComponent implements Scrollable {
         return new Lines(layouts, width, Math.max(0, height-5));
     }
     private static final int QUOTE_HEIGHT = 44;
-    private static String fit(String value, int pixels, FontMetrics metrics) {
-        if (metrics.stringWidth(value) <= pixels) return value;
-        int width = metrics.stringWidth("…");
-        int end = 0;
-        while (end < value.length()) {
-            int cp = value.codePointAt(end);
-            width += metrics.charWidth(cp);
-            if (width > pixels) break;
-            end += Character.charCount(cp);
-        }
-        return value.substring(0, end) + "…";
-    }
     @Override public void doLayout() {
         render(null, getWidth(), true);
     }
@@ -368,31 +441,24 @@ public final class ConversationView extends JComponent implements Scrollable {
             }
             if (graphics != null) {
                 if (!entry.mine && !continued) {
-                    Theme.avatar(entry.sender,36).paintIcon(this,graphics,22,y);
-                    graphics.setFont(SMALL); graphics.setColor(new Color(0x60747A));
-                    graphics.drawString(entry.sender,72,y+11);
+                    drawSender(graphics, entry.sender, y);
                 }
                 if (sticker) {
                     new EmoticonIcon(entry.emoticonId,112).paintIcon(this,graphics,x,top);
                 } else {
-                graphics.setColor(entry.mine ? Theme.YELLOW : Color.WHITE);
-                graphics.fillRoundRect(x,top,bubbleWidth,bubbleHeight,20,20);
-                Path2D tail = new Path2D.Float();
-                if (entry.mine) { tail.moveTo(x+bubbleWidth-7,top+7); tail.lineTo(x+bubbleWidth+5,top+5); tail.lineTo(x+bubbleWidth-2,top+18); }
-                else { tail.moveTo(x+7,top+7); tail.lineTo(x-5,top+5); tail.lineTo(x+2,top+18); }
-                tail.closePath(); if (!continued) graphics.fill(tail);
+                paintBubble(graphics, x, top, bubbleWidth, bubbleHeight, entry.mine, !continued);
                 int bodyTop = top + 8;
                 if (entry.quote != null) {
                     graphics.setFont(SMALL);
                     graphics.setColor(Theme.MUTED);
                     graphics.fillRoundRect(x+12, top+9, 3, 29, 3, 3);
                     FontMetrics metrics = graphics.getFontMetrics();
-                    graphics.drawString(fit(entry.quote.sender + "님에게 답장", bubbleWidth-32, metrics), x+20, top+19);
-                    graphics.drawString(fit(entry.quote.text, bubbleWidth-32, metrics), x+20, top+35);
+                    graphics.drawString(Theme.ellipsize(entry.quote.sender + "님에게 답장", bubbleWidth-32, metrics), x+20, top+19);
+                    graphics.drawString(Theme.ellipsize(entry.quote.text, bubbleWidth-32, metrics), x+20, top+35);
                     bodyTop += QUOTE_HEIGHT;
                 }
                 graphics.setColor(Theme.INK); drawLines(graphics,lines,x+14,bodyTop);
-                if (entry.messageId != null && entry.messageId.equals(highlightedId)) {
+                if (entry == currentMatch() || (entry.messageId != null && entry.messageId.equals(highlightedId))) {
                     graphics.setColor(new Color(0xA56A0D));
                     graphics.drawRoundRect(x, top, bubbleWidth-1, bubbleHeight-1, 20, 20);
                 }
@@ -403,8 +469,35 @@ public final class ConversationView extends JComponent implements Scrollable {
             }
             y = top + bubbleHeight + (continues ? 6 : 20);
         }
+        if (typingSender != null) {
+            if (graphics != null) drawSender(graphics, typingSender, y);
+            Dimension size = typingDots.getPreferredSize();
+            if (positionButtons) typingDots.setBounds(72 - TypingDots.TAIL, y + 21, size.width, size.height);
+            y += 21 + size.height + 20;
+        }
         return y+18;
     }
+    private void drawSender(Graphics2D graphics, String sender, int y) {
+        Theme.avatar(sender, 36).paintIcon(this, graphics, 22, y);
+        graphics.setFont(SMALL);
+        graphics.setColor(new Color(0x60747A));
+        graphics.drawString(sender, 72, y + 11);
+    }
+
+    static void paintBubble(Graphics2D g, int x, int y, int width, int height, boolean mine, boolean showTail) {
+        g.setColor(mine ? Theme.YELLOW : Color.WHITE);
+        g.fillRoundRect(x, y, width, height, 20, 20);
+        if (!showTail) return;
+        int edge = mine ? x + width : x;
+        int direction = mine ? -1 : 1;
+        Path2D tail = new Path2D.Float();
+        tail.moveTo(edge + direction * 7, y + 7);
+        tail.lineTo(edge - direction * 5, y + 5);
+        tail.lineTo(edge + direction * 2, y + 18);
+        tail.closePath();
+        g.fill(tail);
+    }
+
     private static boolean sameGroup(Entry left, Entry right) {
         return !left.notice && !right.notice && left.mine==right.mine &&
                 right.arrivedAt>=left.arrivedAt && right.arrivedAt-left.arrivedAt<60_000 &&

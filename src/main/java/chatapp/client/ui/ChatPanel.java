@@ -59,6 +59,10 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
     private final JLabel emptyRooms = Theme.label("아직 채팅방이 없어요", 15, true);
     private final JLabel emptyHint = Theme.label("", 12, false);
     private final JTextField roomName = Theme.field("roomName", "");
+    private final Set<String> typingPeers = new LinkedHashSet<>();
+    private final javax.swing.Timer typingIdle = new javax.swing.Timer(3000, event -> stopTyping());
+    private boolean typing, typingUnsupported, roomPage;
+    private int editSequence;
     private final JTextField messageInput = Theme.field("messageInput", "");
     private final JButton connect = namedButton("connect", "서버 연결", true);
     private final JButton demo = namedButton("demo", "먼저 둘러보기", false);
@@ -76,6 +80,8 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
     private final DefaultListModel<String> userModel = new DefaultListModel<>();
     private final JList<String> users = new JList<>(userModel);
     private final ConversationView transcript = new ConversationView();
+    private final ConversationSearch search = new ConversationSearch(transcript, messageInput);
+    private final JMenuItem findMessage = new JMenuItem("대화 검색");
     private final CardLayout roomContentCards = new CardLayout();
     private final JPanel roomContent = Theme.panel(roomContentCards);
     private final JButton plannerToggle = namedButton("plannerToggle", "우리의 계획", false);
@@ -116,6 +122,7 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
         setBorder(pageMargin);
         setPreferredSize(new Dimension(1080, 720));
         timeout.setRepeats(false);
+        typingIdle.setRepeats(false);
         JLabel brand = Theme.label("ChatApp", 20, true);
         brand.setIcon(Theme.smile(30)); brand.setIconTextGap(10);
         accountHeader.add(brand, BorderLayout.WEST);
@@ -199,9 +206,9 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
         send.addActionListener(event -> sendChat());
         messageInput.addActionListener(event -> sendChat());
         messageInput.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
-            public void insertUpdate(javax.swing.event.DocumentEvent event) { saveDraft(); }
-            public void removeUpdate(javax.swing.event.DocumentEvent event) { saveDraft(); }
-            public void changedUpdate(javax.swing.event.DocumentEvent event) { saveDraft(); }
+            public void insertUpdate(javax.swing.event.DocumentEvent event) { inputEdited(); }
+            public void removeUpdate(javax.swing.event.DocumentEvent event) { inputEdited(); }
+            public void changedUpdate(javax.swing.event.DocumentEvent event) { inputEdited(); }
         });
         newMessages.addActionListener(event -> transcript.jumpToLatest());
         plannerToggle.addActionListener(event -> showPlanner());
@@ -219,7 +226,9 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
         }, () -> info("현재 대화에 원문이 없어요.", true));
         transcript.setTaskHandler((from, body) -> {
             if(currentRoom==null || pending!=null) return;
+            stopTyping();
             membersPanel.setVisible(false); gameView.setVisible(false); hideComposerTools();
+            search.reset(); findMessage.setEnabled(false);
             roomContentCards.show(roomContent,"planner"); plannerToggle.setVisible(false); membersToggle.setVisible(false); planner.focusClose(); updateMembers();
             planner.fromMessage(from,body);
         });
@@ -231,16 +240,20 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
         request(message,"planner"); return true;
     }
     private void showPlanner() {
+        stopTyping();
         membersPanel.setVisible(false); gameView.setVisible(false); hideComposerTools();
+        search.reset(); findMessage.setEnabled(false);
         roomContentCards.show(roomContent,"planner"); plannerToggle.setVisible(false); membersToggle.setVisible(false); planner.focusClose(); updateMembers(); planner.open();
     }
-    private void showChat() { roomContentCards.show(roomContent,"chat"); plannerToggle.setVisible(true); membersToggle.setVisible(true); messageInput.requestFocusInWindow(); }
+    private void showChat() { findMessage.setEnabled(true); roomContentCards.show(roomContent,"chat"); plannerToggle.setVisible(true); membersToggle.setVisible(true); messageInput.requestFocusInWindow(); }
 
     private void gameResultRevealed(String summary) { transcript.addNotice(summary); }
 
     private void hideComposerTools() { composerTools.setVisible(false); toolsToggle.setText("+"); }
 
     private void showPage(String page) {
+        roomPage = "room".equals(page);
+        if (!roomPage) { stopTyping(); search.reset(); }
         boolean connectingPage = "connection".equals(page);
         accountHeader.setVisible(connectingPage);
         setBorder(connectingPage ? pageMargin : null);
@@ -303,7 +316,11 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
         accountLabel.setForeground(Theme.MUTED);
         popup.add(accountLabel);
         popup.addSeparator();
-        if (roomAction != null) popup.add(roomAction);
+        if (roomAction != null) {
+            findMessage.addActionListener(event -> search.open());
+            popup.add(findMessage);
+            popup.add(roomAction);
+        }
         JMenuItem endSession = new JMenuItem("연결 종료");
         endSession.addActionListener(event -> disconnectSession());
         popup.add(endSession);
@@ -533,7 +550,16 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
         messages.setName("messageScroll");
         messages.getViewport().setBackground(Theme.CHAT); messages.getVerticalScrollBar().setUnitIncrement(24);
         JPanel chatContent=Theme.panel(new BorderLayout());
+        chatContent.registerKeyboardAction(event -> {
+            if (search.isVisible()) { search.reset(); messageInput.requestFocusInWindow(); }
+        }, KeyStroke.getKeyStroke("ESCAPE"), WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+        chatContent.add(search, BorderLayout.NORTH);
         chatContent.add(messages, BorderLayout.CENTER);
+        for (String shortcut : List.of("meta F", "ctrl F")) {
+            panel.registerKeyboardAction(event -> {
+                if (roomPage && plannerToggle.isVisible()) search.open();
+            }, KeyStroke.getKeyStroke(shortcut), WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+        }
         JPanel composerWrap = Theme.panel(new BorderLayout()); composerWrap.setBorder(new EmptyBorder(10, 18, 18, 18));
         JPanel composer = Theme.rounded(new BorderLayout(10, 0), Color.WHITE, 24);
         composer.setBorder(new EmptyBorder(10, 10, 10, 10));
@@ -645,6 +671,43 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
             }
         });
     }
+    private void inputEdited() {
+        saveDraft();
+        if (!roomPage || !plannerToggle.isVisible() || currentRoom == null
+                || typingUnsupported || "leave".equals(pending)) return;
+        // 한 번의 교체·붙여넣기도 Swing에서는 remove와 insert로 나뉠 수 있다.
+        int edit = ++editSequence;
+        SwingUtilities.invokeLater(() -> {
+            if (edit != editSequence) return;
+            if (!hasChatText()) {
+                stopTyping();
+                return;
+            }
+            if (!typing) {
+                typing = true;
+                sendFrame(Message.of("TYPING_SET", currentRoom, "1"));
+            }
+            if (typing) typingIdle.restart();
+        });
+    }
+
+    private void stopTyping() {
+        editSequence++;
+        typingIdle.stop();
+        if (typing) {
+            typing = false;
+            sendFrame(Message.of("TYPING_SET", currentRoom, "0"));
+        }
+    }
+
+    private void clearRoomTyping() {
+        editSequence++;
+        typingIdle.stop();
+        typing = false;
+        typingPeers.clear();
+        transcript.setTypingSender(null);
+    }
+
     private void saveDraft() {
         send.setEnabled(canSendChat());
         if (currentRoom == null) return;
@@ -696,13 +759,16 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
     }
 
     private boolean canSendChat() {
-        return connected && currentRoom != null && pending == null
-                && messageInput.getText().codePoints().anyMatch(c -> !Character.isWhitespace(c) && !Character.isSpaceChar(c));
+        return connected && currentRoom != null && pending == null && hasChatText();
+    }
+    private boolean hasChatText() {
+        return messageInput.getText().codePoints().anyMatch(c -> !Character.isWhitespace(c) && !Character.isSpaceChar(c));
     }
     private void sendChat() {
         if (!canSendChat()) return;
         String body = messageInput.getText().strip();
         if (!validText(body, 1000)) { info("메시지는 제어문자 없이 1~1000자로 입력해 주세요.", true); return; }
+        stopTyping();
         if (replyTarget == null) {
             request(Message.of("CHAT_SEND", body), "chat");
             return;
@@ -742,8 +808,12 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
     private void request(Message message, String operation) {
         if (!connected || pending != null) return;
         info("", false);
+        if ("leave".equals(operation)) stopTyping();
         pending = operation;
         timeout.restart(); updateButtons();
+        sendFrame(message);
+    }
+    private void sendFrame(Message message) {
         ChatTransport target = transport;
         long token = session;
         submit(() -> {
@@ -782,6 +852,7 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
                 }
                 case "ROOM_JOINED" -> {
                     message.requireFields(2);
+                    clearRoomTyping();
                     currentRoom = message.field(0); roomTitle.setText(message.field(1));
                     roomTitle.setToolTipText(message.field(1));
                     planner.enter(currentRoom,self); showChat();
@@ -789,6 +860,7 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
                     clearReply(); transcript.clear(); userModel.clear(); userTitle.setText("함께 대화 중");
                     String draft = drafts.getOrDefault(currentRoom, "");
                     messageInput.setText(draft);
+                    editSequence++; // 복원된 초안은 사용자가 새로 입력한 내용이 아니다.
                     showCreateRoom(false); roomSearch.setText("");
                     showPage("room"); finish("room");
                     membersPanel.setVisible(false); updateMembers(); filterRooms();
@@ -800,7 +872,7 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
                     messageInput.requestFocusInWindow();
                 }
                 case "ROOM_LEFT" -> {
-                    message.requireFields(0); saveDraft(); currentRoom = null; roomList.repaint();
+                    message.requireFields(0); saveDraft(); clearRoomTyping(); currentRoom = null; roomList.repaint();
                     planner.enter(null,self); showChat();
                     whisperComposer.clear(); gameView.clearRoom(); emoticonPicker.setVisible(false); hideComposerTools();
                     userModel.clear(); clearReply(); transcript.clear(); messageInput.setText("");
@@ -814,11 +886,24 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
                     if (Objects.equals(currentRoom, message.field(0))) {
                         userModel.clear();
                         message.fields().subList(1, message.fields().size()).forEach(userModel::addElement);
+                        typingPeers.removeIf(name -> !userModel.contains(name));
+                        transcript.setTypingSender(typingPeers.stream().findFirst().orElse(null));
                         whisperComposer.updateTargets(Collections.list(userModel.elements()), self);
                         planner.updateMembers(Collections.list(userModel.elements()));
                         gameView.membersChanged(Collections.list(userModel.elements()));
                         updateMembers();
                     }
+                }
+                case "TYPING_CHANGED" -> {
+                    message.requireFields(3);
+                    String who = message.field(1);
+                    if (!Objects.equals(currentRoom, message.field(0)) || who.equals(self)) break;
+                    switch (message.field(2)) {
+                        case "1" -> typingPeers.add(who);
+                        case "0" -> typingPeers.remove(who);
+                        default -> { break; }
+                    }
+                    transcript.setTypingSender(typingPeers.stream().findFirst().orElse(null));
                 }
                 case "CHAT_MESSAGE" -> receiveChat(message, false);
                 case "CHAT_REPLY_MESSAGE" -> receiveChat(message, true);
@@ -890,6 +975,12 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
                 }
                 case "ERROR" -> {
                     if(message.fields().size()!=2 && message.fields().size()!=3) throw new IOException("ERROR 필드 수 오류");
+                    if ("UNSUPPORTED".equals(message.field(0))
+                            && "지원하지 않는 요청: TYPING_SET".equals(message.field(1))) {
+                        typingUnsupported = true;
+                        clearRoomTyping();
+                        break;
+                    }
                     if ("reply".equals(pending)) {
                         if (message.fields().size() == 3 && message.field(2).equals(pendingReplyId)) {
                             finish("reply");
@@ -987,6 +1078,7 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
     private void connectionLost(String reason) { reset(); info(reason, true); }
     private void disconnectSession() { reset(); info("연결을 종료했습니다.", false); }
     private void reset() {
+        clearRoomTyping(); typingUnsupported = false;
         session++; timeout.stop(); planner.enter(null,null); showChat();
         hideComposerTools(); gameView.reset(); emoticonPicker.reset(); rewardedGames.clear(); pendingGame = null; pendingEmoticon = null;
         setStickerReward(false);
@@ -1034,13 +1126,11 @@ public final class ChatPanel extends JPanel implements AutoCloseable {
         for (JLabel profile : List.of(lobbyProfile, roomProfile)) {
             profile.setIcon(icon);
             profile.setIconTextGap(5);
-            profile.setText(name);
+            Insets insets = profile.getInsets();
+            int available = 148 - insets.left - insets.right - icon.getIconWidth() - profile.getIconTextGap();
+            profile.setText(Theme.ellipsize(name, available, profile.getFontMetrics(profile.getFont())));
             profile.setToolTipText("내 프로필 · " + name);
             profile.getAccessibleContext().setAccessibleName("내 프로필 · " + name);
-            // 긴 닉네임은 화면에서만 줄여 표시하고 툴팁에는 전체 이름을 제공한다.
-            profile.setPreferredSize(null);
-            Dimension size = profile.getPreferredSize();
-            profile.setPreferredSize(new Dimension(Math.min(148, size.width), size.height));
         }
     }
 
