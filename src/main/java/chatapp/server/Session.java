@@ -42,6 +42,8 @@ final class Session implements Runnable {
     // 아래 필드는 Hub의 락 안에서만 변경한다.
     String nickname;
     Hub.Room room;
+    /** 이 연결이 현재 방에 "입력 중"으로 알려져 있는지. 방을 나가거나 연결이 끊기면 Hub가 정리한다. */
+    boolean typing;
     /** 할 일·일정 변경 요청의 requestId 중복 처리 기록. 연결이 끝나면(= 새 Session) 함께 사라진다. */
     final Map<String, Hub.RequestRecord> plannerRequests = new HashMap<>();
     /** 답장 성공 요청의 requestId 중복 처리 기록. 최근 REPLY_REQUEST_LIMIT건만 보관(Hub가 정리). */
@@ -151,6 +153,7 @@ final class Session implements Runnable {
             case "CHAT_SEND" -> hub.chat(this, arg(message, 0));
             case "CHAT_REPLY_SEND" -> hub.chatReply(this, message.fields(), arg(message, 0), arg(message, 1),
                     arg(message, 2), arg(message, 3));
+            case "TYPING_SET" -> hub.typingSet(this, arg(message, 0), arg(message, 1));
             case "GAME_START" -> hub.gameStart(this);
             case "GAME_CHOOSE" -> hub.gameChoose(this, arg(message, 0), arg(message, 1));
             case "EMOTICON_LIST" -> hub.emoticonList(this);
