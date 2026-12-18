@@ -328,6 +328,11 @@ final class Hub {
         room.members.remove(s);
         s.room = null;
         leaveGame(room, s);
+        if (s.typing) {
+            s.typing = false;
+            Message typingOff = Message.of("TYPING_CHANGED", room.id, s.nickname, "0");
+            for (Session member : room.members) member.send(typingOff);
+        }
         if (notifySelf) s.send(Message.of("ROOM_LEFT"));
         if (!room.members.isEmpty()) {
             Message notice = Message.of("SYSTEM", room.id, s.nickname + "님이 퇴장했습니다");
@@ -419,6 +424,24 @@ final class Hub {
     private void rememberReply(Session s, String requestId, List<String> requestFields, String roomId, Message response) {
         s.replyRequests.put(requestId, new RequestRecord("CHAT_REPLY_SEND", requestFields, roomId, response));
         trimToLimit(s.replyRequests, REPLY_REQUEST_LIMIT);
+    }
+
+    /**
+     * 입력 중 표시. 저장도 성공 응답도 없이, 같은 방의 다른 사람에게만 상태를 전달한다.
+     * 잘못된 요청(방 밖, 다른 방, "1"/"0"이 아닌 값)은 조용히 무시한다 — 화면에 잠깐 점이 틀리게
+     * 보이는 정도라 ERROR로 연결을 방해할 만한 일이 아니다. 방을 나가거나 연결이 끊기면
+     * removeFromRoom에서 "0"으로 정리한다.
+     */
+    synchronized void typingSet(Session s, String roomId, String state) {
+        if (s.room == null || !s.room.id.equals(roomId)) return;
+        if (!"1".equals(state) && !"0".equals(state)) return;
+        boolean next = "1".equals(state);
+        if (next == s.typing) return;
+        s.typing = next;
+        Message changed = Message.of("TYPING_CHANGED", roomId, s.nickname, state);
+        for (Session member : s.room.members) {
+            if (member != s) member.send(changed);
+        }
     }
 
     // ---- 가위바위보 ----

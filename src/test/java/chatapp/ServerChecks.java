@@ -252,6 +252,7 @@ public final class ServerChecks {
         slowClientCheck(port);
         whisperChecks(port);
         chatReplyChecks(port);
+        typingChecks(port);
         gameBasicChecks(port);
         gameThreePlayerChecks(port);
         gameLateJoinerChecks(port);
@@ -408,6 +409,74 @@ public final class ServerChecks {
         check(a.expect("CHAT_REPLY_MESSAGE").field(6).equals("답장-가"), "빈 방을 거쳐도 원문이 유지되어 답장 가능");
 
         a.close(); b.close(); c.close(); guest.close();
+    }
+
+    /** 5주차: 입력 중 표시. 저장·성공 응답 없이 같은 방의 다른 사람에게만 전달하고, 퇴장·연결 종료 시 정리한다. */
+    private static void typingChecks(int port) throws Exception {
+        Client a = new Client(port); a.hello("입력-가");
+        a.send("ROOM_CREATE", "입력방");
+        String room = a.expect("ROOM_JOINED").field(0);
+        a.expect("ROOM_USERS"); a.expect("SYSTEM"); a.expect("ROOMS");
+
+        Client b = new Client(port); b.hello("입력-나");
+        b.send("ROOM_JOIN", room);
+        b.expect("ROOM_JOINED"); b.expect("ROOM_USERS"); b.expect("SYSTEM"); b.expect("ROOMS");
+        a.expect("ROOM_USERS"); a.expect("SYSTEM"); a.expect("ROOMS");
+
+        Client c = new Client(port); c.hello("입력-다");
+        c.send("ROOM_CREATE", "다른방");
+        c.expect("ROOM_JOINED"); c.expect("ROOM_USERS"); c.expect("SYSTEM"); c.expect("ROOMS");
+        a.expect("ROOMS"); b.expect("ROOMS");
+
+        Client guest = new Client(port); guest.hello("입력-게스트");
+
+        // 방 밖·없는 방 번호는 조용히 무시(오류도, 전달도 없음)
+        guest.send("TYPING_SET", room, "1");
+        a.expectSilence(); b.expectSilence();
+        guest.send("CHAT_SEND", "그래도 연결은 살아있음");
+        guest.expectError("NOT_IN_ROOM", "무시 이후에도 연결·다른 요청 정상 처리");
+
+        // 성공: 같은 방의 다른 사람에게만 전달, 본인은 받지 않음
+        a.send("TYPING_SET", room, "1");
+        check(b.expect("TYPING_CHANGED").fields().equals(List.of(room, "입력-가", "1")), "입력 시작은 같은 방의 다른 사람에게 전달");
+        a.expectSilence(); c.expectSilence();
+        check(true, "본인과 다른 방에는 전달되지 않음");
+
+        // 같은 상태를 다시 보내면 중복 전달하지 않음
+        a.send("TYPING_SET", room, "1");
+        b.expectSilence();
+        check(true, "이미 입력 중이면 같은 신호 재전송 안 함");
+
+        // 잘못된 값·다른 방 번호는 조용히 무시(상태도 그대로 유지)
+        a.send("TYPING_SET", room, "2");
+        b.expectSilence();
+        a.send("TYPING_SET", "r999", "0");
+        b.expectSilence();
+        check(true, "잘못된 상태값·다른 방 번호는 무시");
+
+        // 종료
+        a.send("TYPING_SET", room, "0");
+        check(b.expect("TYPING_CHANGED").fields().equals(List.of(room, "입력-가", "0")), "입력 종료 전달");
+
+        // 퇴장하면서 입력 중 상태가 남아있으면 서버가 종료 신호로 정리(SYSTEM/ROOM_USERS보다 먼저)
+        a.send("TYPING_SET", room, "1"); b.expect("TYPING_CHANGED");
+        a.send("ROOM_LEAVE"); a.expect("ROOM_LEFT");
+        check(b.expect("TYPING_CHANGED").fields().equals(List.of(room, "입력-가", "0")), "퇴장 시 입력 중 상태 자동 정리");
+        b.expect("SYSTEM"); b.expect("ROOM_USERS");
+        a.expect("ROOMS"); b.expect("ROOMS"); c.expect("ROOMS"); guest.expect("ROOMS");
+
+        // 연결이 끊겨도 마찬가지(비정상 종료)
+        a.send("ROOM_JOIN", room);
+        a.expect("ROOM_JOINED"); a.expect("ROOM_USERS"); a.expect("SYSTEM");
+        b.expect("ROOM_USERS"); b.expect("SYSTEM");
+        a.expect("ROOMS"); b.expect("ROOMS"); c.expect("ROOMS"); guest.expect("ROOMS");
+        a.send("TYPING_SET", room, "1"); b.expect("TYPING_CHANGED");
+        a.close();
+        check(b.expect("TYPING_CHANGED").fields().equals(List.of(room, "입력-가", "0")), "연결 종료 시에도 입력 중 상태 정리");
+        b.expect("SYSTEM"); b.expect("ROOM_USERS");
+        b.expect("ROOMS"); c.expect("ROOMS"); guest.expect("ROOMS");
+
+        b.close(); c.close(); guest.close();
     }
 
     /** gameId 전원이 같은 GAME_STARTED를 받는지 확인하고 gameId를 돌려준다. members는 시작 시점 방 전원. */
