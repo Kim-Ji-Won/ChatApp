@@ -128,6 +128,9 @@ final class Session implements Runnable {
             // 정상 종료
         } catch (IOException e) {
             if (!closing) System.out.println("[서버] 연결 오류: " + e.getMessage());
+        } catch (RuntimeException e) {
+            // 예상 못한 처리 오류. 이 연결만 끊고 다른 연결·서버는 계속 동작해야 한다.
+            if (!closing) System.out.println("[서버] 처리 중 오류, 연결 종료: " + e);
         } finally {
             hub.disconnect(this);
             close();

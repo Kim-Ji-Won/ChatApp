@@ -18,6 +18,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /** 1주차 서버 검증: 클라이언트 3개 접속, 방 2개 메시지 분리, 퇴장·접속 종료 반영. */
 public final class ServerChecks {
@@ -74,6 +79,20 @@ public final class ServerChecks {
             } finally {
                 socket.setSoTimeout(2000);
             }
+        }
+
+        /** 동시 요청 중 끼어드는 다른 알림(ROOMS·SYSTEM 등)은 무시하고 원하는 메시지가 올 때까지 읽는다. */
+        Message drainUntil(String type) throws Exception {
+            socket.setSoTimeout(5000);
+            try {
+                for (int i = 0; i < 200; i++) {
+                    Message message = Message.read(in);
+                    if (message.type().equals(type)) return message;
+                }
+            } finally {
+                socket.setSoTimeout(2000);
+            }
+            throw new AssertionError(type + "를 200건 안에 받지 못함");
         }
 
         void expectClosed() throws Exception {
@@ -250,6 +269,9 @@ public final class ServerChecks {
         check(again.expect("WELCOME").field(0).equals("정윤"), "접속 종료 후 닉네임 재사용");
 
         slowClientCheck(port);
+        concurrentConnectChecks(port);
+        malformedFrameChecks(port);
+        serverRestartChecks();
         whisperChecks(port);
         chatReplyChecks(port);
         typingChecks(port);
@@ -943,6 +965,152 @@ public final class ServerChecks {
         flooder.close();
         other.close();
         slow.close();
+    }
+
+    /**
+     * 5주차: 동시접속 검증. 서버가 모든 요청을 Hub 하나의 락으로 처리하므로 여러 스레드가 동시에
+     * 접속·방 입장을 시도해도 등록·인원수가 정확해야 한다. CountDownLatch로 스레드를 한 번에
+     * 풀어 진짜 동시 요청에 가깝게 만든다.
+     */
+    private static void concurrentConnectChecks(int port) throws Exception {
+        int n = 20;
+        ExecutorService pool = Executors.newFixedThreadPool(n);
+        try {
+            CountDownLatch connectReady = new CountDownLatch(n);
+            CountDownLatch connectGo = new CountDownLatch(1);
+            List<Future<Client>> connecting = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                int index = i;
+                connecting.add(pool.submit(() -> {
+                    Client c = new Client(port);
+                    connectReady.countDown();
+                    connectGo.await();
+                    c.send("HELLO", "동시" + index);
+                    c.expect("WELCOME");
+                    c.expect("ROOMS");
+                    return c;
+                }));
+            }
+            check(connectReady.await(5, TimeUnit.SECONDS), "동시접속 준비 완료");
+            connectGo.countDown();
+            List<Client> clients = new ArrayList<>();
+            for (Future<Client> f : connecting) clients.add(f.get(5, TimeUnit.SECONDS));
+            check(clients.size() == n, "동시접속 " + n + "개 전부 등록 성공");
+
+            Client host = clients.get(0);
+            host.send("ROOM_CREATE", "동시입장방");
+            String room = host.drainUntil("ROOM_JOINED").field(0);
+
+            CountDownLatch joinReady = new CountDownLatch(n - 1);
+            CountDownLatch joinGo = new CountDownLatch(1);
+            List<Future<Void>> joining = new ArrayList<>();
+            for (int i = 1; i < n; i++) {
+                Client c = clients.get(i);
+                joining.add(pool.submit(() -> {
+                    joinReady.countDown();
+                    joinGo.await();
+                    c.send("ROOM_JOIN", room);
+                    return null;
+                }));
+            }
+            check(joinReady.await(5, TimeUnit.SECONDS), "동시 방 입장 준비 완료");
+            joinGo.countDown();
+            for (Future<Void> f : joining) f.get(5, TimeUnit.SECONDS);
+            for (int i = 1; i < n; i++) clients.get(i).drainUntil("ROOM_JOINED");
+            check(true, "동시 방 입장 " + (n - 1) + "명 전부 ROOM_JOINED 수신");
+
+            Client observer = new Client(port);
+            observer.send("HELLO", "관찰자-동시");
+            observer.expect("WELCOME");
+            List<String> rooms = observer.expect("ROOMS").fields();
+            int count = -1;
+            for (int i = 0; i + 2 < rooms.size(); i += 3) {
+                if (rooms.get(i).equals(room)) count = Integer.parseInt(rooms.get(i + 2));
+            }
+            check(count == n, "동시 입장 뒤 최종 인원수 정확(" + count + "/" + n + ")");
+            observer.close();
+            for (Client c : clients) c.close();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * 5주차: 예외 처리 검증. 프레임 길이·Base64·UTF-8이 깨진 입력을 보내도 서버가 그 연결만
+     * 조용히 닫고 다른 연결·서버 자체는 멀쩡해야 한다(Message.read가 IOException으로 바꿔
+     * 던지는 것을 Session.run()이 받아 처리하는지 실제로 확인).
+     */
+    private static void malformedFrameChecks(int port) throws Exception {
+        // 프레임 길이가 음수
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            out.writeInt(-1);
+            out.flush();
+            socket.setSoTimeout(2000);
+            try {
+                new DataInputStream(socket.getInputStream()).readFully(new byte[1]);
+                throw new AssertionError("음수 길이 프레임에도 연결이 안 끊김");
+            } catch (java.io.EOFException expected) {
+                check(true, "음수 길이 프레임은 연결 종료로 처리");
+            }
+        }
+        // Base64가 아닌 필드 값
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            byte[] bad = "HELLO\t???not-base64???".getBytes(StandardCharsets.UTF_8);
+            out.writeInt(bad.length);
+            out.write(bad);
+            out.flush();
+            socket.setSoTimeout(2000);
+            try {
+                new DataInputStream(socket.getInputStream()).readFully(new byte[1]);
+                throw new AssertionError("깨진 Base64 필드에도 연결이 안 끊김");
+            } catch (java.io.EOFException expected) {
+                check(true, "깨진 Base64 필드는 연결 종료로 처리");
+            }
+        }
+        // 위 두 연결이 끊기는 동안에도 서버는 정상 응답
+        Client normal = new Client(port);
+        normal.send("HELLO", "예외확인");
+        check(normal.expect("WELCOME").field(0).equals("예외확인"), "깨진 프레임을 보낸 연결들과 무관하게 서버는 정상 동작");
+        normal.expect("ROOMS");
+        normal.close();
+    }
+
+    /** 5주차: 서버를 강제 종료하고 같은 포트에서 새로 띄워도 새 접속이 정상 동작하는지 확인한다. */
+    private static void serverRestartChecks() throws Exception {
+        ChatServer first = new ChatServer(0);
+        Thread firstThread = new Thread(first::serve);
+        firstThread.setDaemon(true);
+        firstThread.start();
+        int port = first.port();
+
+        Client before = new Client(port);
+        before.send("HELLO", "재시작전");
+        check(before.expect("WELCOME").field(0).equals("재시작전"), "재시작 전 접속 정상");
+        before.expect("ROOMS");
+        before.close();
+
+        first.stop(); // accept 소켓만 닫는다(진행 중인 연결은 각자 I/O 예외로 정리됨).
+        Thread.sleep(200);
+
+        ChatServer second = new ChatServer(port);
+        Thread secondThread = new Thread(second::serve);
+        secondThread.setDaemon(true);
+        secondThread.start();
+        try {
+            Client after = new Client(port);
+            after.send("HELLO", "재시작후");
+            check(after.expect("WELCOME").field(0).equals("재시작후"), "강제 종료 후 같은 포트로 재시작하면 새 접속 정상");
+            after.expect("ROOMS");
+            after.send("ROOM_CREATE", "재시작후방");
+            check(after.expect("ROOM_JOINED").field(1).equals("재시작후방"), "재시작한 서버는 상태가 비어있는 새 서버(이전 방 기록 없음)");
+            after.close();
+        } finally {
+            second.stop();
+        }
     }
 
     // ---- 3주차: 할 일·일정 ----
